@@ -117,6 +117,16 @@ class TestConvert(unittest.TestCase):
         text = Path(out).read_text()
         self.assertNotIn('zone "localhost"', text)
 
+    def test_convert_excludes_user_specified_zone(self):
+        """User-specified zones are excluded regardless of case or trailing dot."""
+        out = os.path.join(self.tmp, "out.conf")
+        args = self._convert_args(out, exclude_zone=["APP1.EXAMPLE.NET."])
+        convert(args)
+
+        text = Path(out).read_text()
+        self.assertNotIn('zone "app1.example.net"', text)
+        self.assertIn('zone "app2.example.net"', text)
+
     def test_convert_with_custom_comment(self):
         """Custom comment should appear as the first line in output."""
         out = os.path.join(self.tmp, "out.conf")

@@ -3,8 +3,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from bind_zone_sync.bind_zone_sync import gen, restore
+from bind_zone_sync.bind_zone_sync import gen, parse_args, restore
 from tests._helpers import FIXTURES, _args
 
 
@@ -56,6 +57,30 @@ class TestGenNoDirectory(unittest.TestCase):
         gen(args)
 
         self.assertIn("allow-query { any; };", Path(out).read_text())
+
+    def test_gen_excludes_multiple_zones_from_repeated_cli_options(self):
+        """Repeated --exclude-zone options omit every listed zone from generated output."""
+        conf = os.path.join(self.tmp, "primary.conf")
+        out = os.path.join(self.tmp, "secondary.conf")
+        Path(conf).write_text(
+            'zone "first.example.net." { type primary; file "/zones/first.db"; };\n'
+            'zone "second.example.net" { type primary; file "/zones/second.db"; };\n'
+            'zone "keep.example.net" { type primary; file "/zones/keep.db"; };\n'
+        )
+
+        with patch("sys.argv", [
+            "bind-zone-sync", "gen", "--conf", conf, "--out", out,
+            "--exclude-zone", "FIRST.EXAMPLE.NET", "--exclude-zone", "second.example.net.",
+        ]):
+            args = parse_args()
+
+        self.assertEqual(args.exclude_zone, ["FIRST.EXAMPLE.NET", "second.example.net."])
+        gen(args)
+
+        text = Path(out).read_text()
+        self.assertNotIn("first.example.net", text)
+        self.assertNotIn("second.example.net", text)
+        self.assertIn('zone "keep.example.net"', text)
 
     def test_gen_comments_update_policy_and_restore_reenables_it(self):
         """Update policies are disabled for secondary zones and restored on reverse conversion."""
