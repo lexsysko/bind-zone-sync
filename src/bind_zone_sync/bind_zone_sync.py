@@ -85,11 +85,54 @@ PRIMARIES_DIRECTIVE_PATTERN: re.Pattern[str] = re.compile(
 FILE_PATH_PATTERN: re.Pattern[str] = re.compile(
     r'^(\s*file\s+")([^"]+)(".*)$'
 )
+UPDATE_POLICY_DIRECTIVE_PATTERN: re.Pattern[str] = re.compile(
+    r'^\s*update-policy\s*\{', re.IGNORECASE
+)
+DISABLED_UPDATE_POLICY_PATTERN: re.Pattern[str] = re.compile(
+    r'^(\s*)// bind-zone-sync: disabled (update-policy\s*\{.*)$', re.IGNORECASE
+)
 
 
 def _build_type_pattern(source_types: set[str]) -> re.Pattern[str]:
     """Build a compiled regex pattern for matching zone type directives."""
     return re.compile(r'^(\s*)type\s+(' + '|'.join(source_types) + r')\s*;')
+
+
+def _update_policy_block_end(lines: list[str], start: int, commented: bool = False) -> int:
+    """Find the line after an update-policy block, balancing its braces."""
+    depth = 0
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if commented:
+            if i == start:
+                match = DISABLED_UPDATE_POLICY_PATTERN.match(line)
+                line = match.group(1) + match.group(2)
+            else:
+                match = re.match(r'^(\s*)// ?(.*)$', line)
+                if match:
+                    line = match.group(1) + match.group(2)
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            return i + 1
+    return len(lines)
+
+
+def _comment_update_policy_line(line: str, first: bool = False) -> str:
+    """Comment out one line of an update-policy block."""
+    indent = line[:len(line) - len(line.lstrip())]
+    content = line[len(indent):]
+    if first:
+        return f"{indent}// bind-zone-sync: disabled {content}"
+    return f"{indent}// {content}"
+
+
+def _restore_update_policy_line(line: str, first: bool = False) -> str:
+    """Remove the comments added around an update-policy block."""
+    if first:
+        match = DISABLED_UPDATE_POLICY_PATTERN.match(line)
+        return match.group(1) + match.group(2)
+    match = re.match(r'^(\s*)// ?(.*)$', line)
+    return match.group(1) + match.group(2) if match else line
 
 
 def extract_zone_from_soa(db_file: str) -> str | None:
@@ -216,6 +259,26 @@ def _transform_zone_block(block_text: str, file_path: str, source_types: set[str
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
+
+        # Disable primary-only update policies in secondary configs, retaining them for restore.
+        if add_primaries and UPDATE_POLICY_DIRECTIVE_PATTERN.match(line):
+            end = _update_policy_block_end(lines, i)
+            result_lines.extend(
+                _comment_update_policy_line(policy_line, first=offset == 0)
+                for offset, policy_line in enumerate(lines[i:end])
+            )
+            i = end
+            continue
+
+        # Re-enable update policies previously disabled by this converter.
+        if not add_primaries and DISABLED_UPDATE_POLICY_PATTERN.match(line):
+            end = _update_policy_block_end(lines, i, commented=True)
+            result_lines.extend(
+                _restore_update_policy_line(policy_line, first=offset == 0)
+                for offset, policy_line in enumerate(lines[i:end])
+            )
+            i = end
+            continue
 
         # Handle the closing '};' — insert directive before it if not yet added
         if stripped == '};':

@@ -83,6 +83,34 @@ class TestGenNoDirectory(unittest.TestCase):
 
         self.assertIn("allow-query { any; };", Path(out).read_text())
 
+    def test_gen_comments_update_policy_and_restore_reenables_it(self):
+        """Update policies are disabled for secondary zones and restored on reverse conversion."""
+        conf = os.path.join(self.tmp, "primary.conf")
+        secondary = os.path.join(self.tmp, "secondary.conf")
+        restored = os.path.join(self.tmp, "restored.conf")
+        Path(conf).write_text(
+            'zone "app.example.net" {\n'
+            '    type primary;\n'
+            '    file "/zones/app.example.net.db";\n'
+            '    update-policy {\n'
+            '      grant app.example.net. name _acme-challenge.app.example.net. TXT;\n'
+            '    };\n'
+            '};\n'
+        )
+
+        gen(_args(conf, secondary))
+        secondary_text = Path(secondary).read_text()
+        self.assertIn("// bind-zone-sync: disabled update-policy {", secondary_text)
+        self.assertIn("// grant app.example.net. name _acme-challenge.app.example.net. TXT;", secondary_text)
+        self.assertNotIn("\n    update-policy {", secondary_text)
+        self.assertNotIn("\n      grant app.example.net. name _acme-challenge.app.example.net. TXT;", secondary_text)
+
+        restore(_args(secondary, restored, command="restore"))
+        restored_text = Path(restored).read_text()
+        self.assertIn("    update-policy {\n", restored_text)
+        self.assertIn("      grant app.example.net. name _acme-challenge.app.example.net. TXT;", restored_text)
+        self.assertIn("    };\n};", restored_text)
+
 
 class TestRestoreNoDirectory(unittest.TestCase):
     """restore without directory directive — absolute paths."""
