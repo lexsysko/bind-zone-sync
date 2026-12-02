@@ -14,5 +14,8 @@ zone "app2.example.net" {
     type primary;
     allow-query { any; };
     file "/usr/local/etc/namedb/primary/db.app2.example.net";
+    update-policy {
+      grant app2.example.net. name _acme-challenge.app2.example.net. TXT;
+    }
 };
 
