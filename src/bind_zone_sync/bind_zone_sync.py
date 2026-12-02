@@ -71,7 +71,8 @@ DIRECTORY_DIRECTIVE_PATTERN: re.Pattern[str] = re.compile(
     r'^\s*directory\s+"([^"]+)"', re.MULTILINE
 )
 ZONE_BLOCK_PATTERN: re.Pattern[str] = re.compile(
-    r'(?<!#)zone\s+"([^"]+)"(?:\s+\w+)?\s*\{'
+    r'^(?![ \t]*(?:#|//))[ \t]*zone\s+"([^"]+)"(?:\s+\w+)?\s*\{',
+    re.MULTILINE,
 )
 ZONE_TYPE_PATTERN: re.Pattern[str] = re.compile(
     r'type\s+(\w+)'
@@ -489,7 +490,7 @@ def catalog(args: argparse.Namespace) -> None:
         return
 
     # Build catalog lines sorted by domain
-    lines = [f"$ORIGIN {args.origin}.\n$TTL 3600",
+    lines = [f"$ORIGIN {getattr(args, 'origin', 'catalog.invalid')}.\n$TTL 3600",
              f"@ IN SOA invalid. invalid. {int(time.time())} 3600 600 2147483646 3600",
              "@ IN NS invalid.",
              'version IN TXT "2"\n']

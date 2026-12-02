@@ -352,6 +352,22 @@ class TestParseZones(unittest.TestCase):
         self.assertIn("app1.example.net", names)
         self.assertIn("app2.example.net", names)
 
+    def test_parse_primary_zones_skips_commented_zone_blocks(self):
+        tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".conf", delete=False)
+        tmp.write(
+            'zone "active.example.net" { type primary; file "/tmp/active.db"; };\n'
+            '// zone "slash-space.example.net" { type primary; file "/tmp/slash-space.db"; };\n'
+            '//zone "slash.example.net" { type primary; file "/tmp/slash.db"; };\n'
+            '# zone "hash-space.example.net" { type primary; file "/tmp/hash-space.db"; };\n'
+            '#zone "hash.example.net" { type primary; file "/tmp/hash.db"; };\n'
+        )
+        tmp.close()
+        try:
+            _, zones = parse_primary_zones_from_file(tmp.name)
+            self.assertEqual([zone[0] for zone in zones], ["active.example.net"])
+        finally:
+            os.unlink(tmp.name)
+
     def test_parse_primary_zones_with_dir(self):
         directory, zones = parse_primary_zones_from_file(str(FIXTURES / "primary-with-dir.conf"))
         self.assertEqual(directory, "/usr/local/etc/namedb/zones")
@@ -553,6 +569,22 @@ class TestCatalog(unittest.TestCase):
         defaults.update(kwargs)
         return argparse.Namespace(**defaults)
 
+    def test_catalog_uses_default_origin_when_namespace_omits_it(self):
+        out = os.path.join(self.tmp, "catalog.conf")
+        args = self._catalog_args(str(FIXTURES / "primary-no-dir.conf"), out)
+        catalog(args)
+
+        self.assertTrue(Path(out).read_text().startswith("$ORIGIN catalog.invalid.\n"))
+
+    def test_catalog_uses_custom_origin(self):
+        out = os.path.join(self.tmp, "catalog.conf")
+        args = self._catalog_args(
+            str(FIXTURES / "primary-no-dir.conf"), out, origin="catalog.example.net"
+        )
+        catalog(args)
+
+        self.assertTrue(Path(out).read_text().startswith("$ORIGIN catalog.example.net.\n"))
+
     def test_catalog_generates_sha1_keys(self):
         """Catalog should produce SHA1-hashed zone keys for each domain."""
         import hashlib
@@ -561,14 +593,13 @@ class TestCatalog(unittest.TestCase):
         catalog(args)
 
         text = Path(out).read_text()
-        # Check that SHA1 hashes are present (40 hex chars)
-        for line in text.strip().splitlines()[1:]:  # skip comment
-            parts = line.strip().split("  ")
-            self.assertEqual(len(parts), 2, f"Expected 'sha1  domain;' format, got: {line}")
-            sha1, domain = parts
-            self.assertEqual(len(sha1), 40, f"SHA1 should be 40 hex chars, got: {sha1}")
-            expected_sha1 = hashlib.sha1(domain.rstrip(";").encode("utf-8")).hexdigest()
-            self.assertEqual(sha1, expected_sha1, f"SHA1 mismatch for {domain}")
+        records = [line.split() for line in text.splitlines() if " IN PTR " in line]
+        self.assertEqual(len(records), 2)
+        for owner, record_type, value_type, domain in records:
+            self.assertEqual((record_type, value_type), ("IN", "PTR"))
+            domain = domain.rstrip(";").rstrip(".")
+            sha1 = hashlib.sha1(domain.encode("utf-8")).hexdigest()
+            self.assertEqual(owner, f"{sha1}.zones")
 
     def test_catalog_includes_all_zones(self):
         """Catalog should include all non-excluded zones from the config."""
@@ -625,19 +656,22 @@ class TestCatalog(unittest.TestCase):
         catalog(args)
 
         text = Path(out).read_text()
-        lines = [l.strip() for l in text.strip().splitlines() if not l.startswith("//")]
-        domains = [l.split("  ")[1].rstrip(";") for l in lines]
+        domains = [
+            line.split(" IN PTR ", 1)[1].rstrip(";").rstrip(".")
+            for line in text.splitlines()
+            if " IN PTR " in line
+        ]
         self.assertEqual(domains, sorted(domains), f"Domains should be sorted: {domains}")
 
-    def test_catalog_with_custom_comment(self):
-        """Custom comment should appear as the first line in output."""
+    def test_catalog_does_not_use_custom_comment(self):
+        """Catalog output is a DNS zone file and does not include a comment header."""
         out = os.path.join(self.tmp, "catalog.conf")
         args = self._catalog_args(str(FIXTURES / "primary-no-dir.conf"), out, comment="// custom catalog")
         catalog(args)
 
         text = Path(out).read_text()
-        lines = text.strip().splitlines()
-        self.assertEqual(lines[0], "// custom catalog")
+        self.assertTrue(text.startswith("$ORIGIN catalog.invalid.\n"))
+        self.assertNotIn("// custom catalog", text)
 
     def test_catalog_nonexistent_file(self):
         """Should not crash when config file doesn't exist."""
